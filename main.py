@@ -9,14 +9,22 @@ from tkinter import filedialog, messagebox, scrolledtext
 
 MAGIC = b'MEI\014\013\012\013\016'  # Chữ ký chuẩn của PyInstaller
 
-# Bảng magic number dự phòng theo phiên bản Python (nếu không trích được từ struct.pyc)
-PYC_MAGIC_FALLBACK = {
-    38: struct.pack('<H2s', 3413, b'\r\n'),   # Python 3.8
-    39: struct.pack('<H2s', 3425, b'\r\n'),   # Python 3.9
-    310: struct.pack('<H2s', 3439, b'\r\n'),  # Python 3.10
-    311: struct.pack('<H2s', 3495, b'\r\n'),  # Python 3.11
-    312: struct.pack('<H2s', 3531, b'\r\n'),  # Python 3.12
+# Bảng mã Magic chuẩn theo (major, minor) của Python
+PYC_MAGIC_MAP = {
+    (3, 7): struct.pack('<H2s', 3394, b'\r\n'),
+    (3, 8): struct.pack('<H2s', 3413, b'\r\n'),
+    (3, 9): struct.pack('<H2s', 3425, b'\r\n'),
+    (3, 10): struct.pack('<H2s', 3439, b'\r\n'),
+    (3, 11): struct.pack('<H2s', 3495, b'\r\n'),
+    (3, 12): struct.pack('<H2s', 3531, b'\r\n'),
+    (3, 13): struct.pack('<H2s', 3571, b'\r\n'),
+    (3, 14): struct.pack('<H2s', 3627, b'\r\n'),
 }
+
+
+def has_valid_pyc_header(data: bytes) -> bool:
+    """Kiểm tra xem dữ liệu đã có sẵn 16-byte header chuẩn của file .pyc chưa."""
+    return len(data) >= 16 and data[2:4] == b'\r\n'
 
 
 def get_pycdc_path():
@@ -60,9 +68,9 @@ class PyInstallerExtractor:
 
         os.makedirs(self.output_dir, exist_ok=True)
         entries = []
-        pyc_header = None
+        detected_header = None
 
-        # Đọc toàn bộ TOC trước để lấy header .pyc chuẩn từ các module nội bộ (như struct)
+        # Đọc toàn bộ mục lục (TOC)
         pos = toc_pos
         while pos < toc_end:
             entry_size, entry_pos, cmprsd_size, uncmprsd_size, cmprs_flag, type_flag = struct.unpack(
@@ -85,26 +93,32 @@ class PyInstallerExtractor:
                     continue
 
             type_char = chr(type_flag)
-            if type_char in ('m', 'M') and len(file_data) >= 16 and pyc_header is None:
-                pyc_header = file_data[:16]
+            # Chỉ lấy header mẫu nếu entry thực sự có chữ ký \r\n hợp lệ ở byte 2..4
+            if type_char in ('m', 'M') and detected_header is None and has_valid_pyc_header(file_data):
+                detected_header = file_data[:16]
 
             entries.append((name, type_char, file_data))
 
-        if pyc_header is None:
-            magic_bytes = PYC_MAGIC_FALLBACK.get(pyver, struct.pack('<H2s', 3495, b'\r\n'))
+        # Tạo header chuẩn từ phiên bản Python nếu không tìm thấy header có sẵn
+        if detected_header is not None:
+            pyc_header = detected_header
+        else:
+            magic_bytes = PYC_MAGIC_MAP.get((py_major, py_minor), struct.pack('<H2s', 3495, b'\r\n'))
             pyc_header = magic_bytes + (b'\x00' * 12)
 
         extracted_pyc_files = []
         for name, type_char, file_data in entries:
             out_name = name
-            if type_char == 's' and not out_name.endswith('.pyc'):
+            is_python_code = type_char in ('s', 'm', 'M')
+
+            if is_python_code and not out_name.endswith('.pyc'):
                 out_name += '.pyc'
 
             out_path = os.path.join(self.output_dir, out_name)
             os.makedirs(os.path.dirname(out_path), exist_ok=True)
 
             with open(out_path, 'wb') as out_f:
-                if type_char == 's':
+                if is_python_code and not has_valid_pyc_header(file_data):
                     out_f.write(pyc_header)
                 out_f.write(file_data)
 
@@ -127,7 +141,7 @@ class PyInstallerExtractor:
 
         for pyc in pyc_files:
             base_name = os.path.basename(pyc)
-            # Bỏ qua các file bootstrap hệ thống của PyInstaller để dịch nhanh hơn
+            # Bỏ qua các file khởi động nội bộ của PyInstaller
             if base_name.startswith(('pyiboot', 'pyi_rth_', 'pyimod')):
                 continue
 
@@ -147,7 +161,8 @@ class PyInstallerExtractor:
                     self.log(f"[PY] Đã dịch thành công: {os.path.basename(py_out)}")
                     success_count += 1
                 elif result.stderr.strip():
-                    self.log(f"[!] Cảnh báo khi dịch {base_name}: {result.stderr.strip().splitlines()[0]}")
+                    err_line = result.stderr.strip().splitlines()[0]
+                    self.log(f"[!] Cảnh báo khi dịch {base_name}: {err_line}")
             except Exception as e:
                 self.log(f"[!] Lỗi khi dịch {base_name}: {e}")
 
