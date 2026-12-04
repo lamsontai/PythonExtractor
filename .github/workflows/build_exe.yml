@@ -18,14 +18,20 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Clone and Build pycdc
+        run: |
+          git clone --depth 1 https://github.com/zrax/pycdc.git pycdc_src
+          cmake -S pycdc_src -B pycdc_build
+          cmake --build pycdc_build --config Release
+
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Build EXE with PyInstaller
+      - name: Build EXE with PyInstaller (Bundled pycdc)
         run: |
-          pyinstaller --onefile --noconsole --name "PyExeExtractor" main.py
+          pyinstaller --onefile --noconsole --add-data "pycdc_build/Release/pycdc.exe;." --name "PyExeExtractor" main.py
 
       - name: Upload EXE Artifact
         uses: actions/upload-artifact@v4
